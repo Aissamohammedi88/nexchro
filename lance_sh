@@ -1,0 +1,49 @@
+cat > ~/nexchro-launch.sh <<'EOF'
+#!/usr/bin/env bash
+# nexchro-launch.sh : lance le binaire déjà compilé, sans recompiler,
+# en contournant les crashs connus du rendu GPU de WebKitGTK.
+set -uo pipefail
+cd ~/nexchro-browser-v0.1 || { echo "Dossier absent"; exit 1; }
+BIN=./target/debug/nexchro
+[ -x "$BIN" ] || { echo "Binaire absent : relance la compilation"; exit 1; }
+LOG=~/nexchro-logs/launch-$(date +%H%M%S).log
+
+# 1. Swap : LC_ALL=C corrige le bug "Échange" vs "Swap" de la ligne 10
+SWAP_GB=$(LC_ALL=C free -g | awk '/^Swap/{print $2}')
+echo "Swap total : ${SWAP_GB} Go"
+if [ "${SWAP_GB:-0}" -lt 10 ] && [ ! -f /swapfile-nexchro ]; then
+  echo "Ajout de 8 Go de swap..."
+  sudo fallocate -l 8G /swapfile-nexchro && sudo chmod 600 /swapfile-nexchro \
+    && sudo mkswap /swapfile-nexchro && sudo swapon /swapfile-nexchro
+fi
+LC_ALL=C free -h
+
+# 2. Contournements WebKitGTK : rendu logiciel, sans DMABUF ni compositing GPU
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
+export LIBGL_ALWAYS_SOFTWARE=1
+export GDK_BACKEND=x11
+export RUST_BACKTRACE=full
+export RUST_LOG=info
+
+# 3. Essai 1 : moteur webkit avec les contournements
+echo "=== Essai 1 : webkit + rendu logiciel ===" | tee "$LOG"
+"$BIN" "$@" 2>&1 | tee -a "$LOG"
+CODE=${PIPESTATUS[0]}
+[ "$CODE" -eq 0 ] && { echo "Fermé normalement."; exit 0; }
+echo "Code de sortie : $CODE" | tee -a "$LOG"
+
+# 4. Essai 2 : sandbox WebKit désactivée (autre cause fréquente de segfault)
+echo "=== Essai 2 : sans sandbox WebKit ===" | tee -a "$LOG"
+WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 "$BIN" "$@" 2>&1 | tee -a "$LOG"
+CODE=${PIPESTATUS[0]}
+[ "$CODE" -eq 0 ] && { echo "OK sans sandbox."; exit 0; }
+
+# 5. Toujours en échec : trace exacte du crash avec gdb
+echo "=== Trace du crash (gdb) ===" | tee -a "$LOG"
+command -v gdb >/dev/null || sudo apt-get install -y gdb
+gdb -batch -ex run -ex bt -ex "info threads" --args "$BIN" "$@" 2>&1 \
+  | tail -n 60 | tee -a "$LOG"
+echo "Journal complet : $LOG"
+EOF
+chmod +x ~/nexchro-launch.sh && ~/nexchro-launch.sh
