@@ -1,0 +1,22 @@
+# 1. Confirmer le diagnostic (mémoire + trace du OOM killer)
+free -h
+sudo dmesg | grep -iE 'killed process|out of memory' | tail -n 5
+
+# 2. Ajouter 8 Go de swap si tu en as moins de 4 Go
+if [ "$(free -g | awk '/Swap/{print $2}')" -lt 4 ]; then
+  sudo fallocate -l 8G /swapfile-nexchro
+  sudo chmod 600 /swapfile-nexchro
+  sudo mkswap /swapfile-nexchro
+  sudo swapon /swapfile-nexchro
+fi
+free -h
+
+# 3. Compilation économe en RAM (ces variables passent jusqu'à cargo)
+export CARGO_BUILD_JOBS=2            # 2 compilations à la fois au lieu de toutes
+export CARGO_PROFILE_DEV_DEBUG=0     # pas d'infos de débogage : beaucoup moins de RAM
+export CARGO_PROFILE_RELEASE_DEBUG=0
+export CARGO_INCREMENTAL=0
+
+# 4. Relancer (reprend là où ça s'est arrêté)
+cd ~/nexchro-browser-v0.1
+bash nexchro.sh 2>&1 | tee ~/nexchro-logs/retry.log
